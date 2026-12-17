@@ -1,133 +1,366 @@
-<!DOCTYPE html>
-<html lang="en-us">
-  <head>
-    <meta charset="utf-8">
-    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>Unity Web Player | Monsters Hate Light</title>
-    <link rel="shortcut icon" href="TemplateData/favicon.ico">
-    <link rel="stylesheet" href="TemplateData/style.css">
-  </head>
-  <body>
-    <div id="unity-container" class="unity-desktop">
-      <canvas id="unity-canvas" width=1280 height=720 tabindex="-1"></canvas>
-      <div id="unity-loading-bar">
-        <div id="unity-logo"></div>
-        <div id="unity-progress-bar-empty">
-          <div id="unity-progress-bar-full"></div>
-        </div>
-      </div>
-      <div id="unity-warning"> </div>
-      <div id="unity-footer">
-        <div id="unity-logo-title-footer"></div>
-        <div id="unity-fullscreen-button"></div>
-        <div id="unity-build-title">Monsters Hate Light</div>
-      </div>
-    </div>
-    <script>
-      var canvas = document.querySelector("#unity-canvas");
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<title>Monsters Hate Light · 0.1.0</title>
+	<style>
+		body { margin: 0; overflow: hidden; background: #0f1929; color: #f5faff; user-select: none; }
+		#canvas-container, #canvas { display: block; width: 100%; height: 100%; }
+		#canvas { touch-action: none; outline: none; }
+		#loader {
+			position: fixed; inset: 0; display: grid; place-content: center; gap: 1em;
+			font: bold clamp(14px, 3vw, 28px) monospace; background: #0f1929; text-align: center;
+		}
+		progress { width: min(76vw, 440px); height: 12px; accent-color: #69f5c2; }
+		#status { font-size: 0.75em; color: #69f5c2; }
+	</style>
+</head>
+<body>
+	<div id="app-container">
+		<div id="canvas-container">
+			<canvas id="canvas" tabindex="0" width="1920" height="1080"></canvas>
+		</div>
+	</div>
+	<div id="loader">
+		MONSTERS HATE LIGHT
+		<progress id="progress" aria-label="Loading" max="100" value="0"></progress>
+		<span id="status">LOADING 0%</span>
+	</div>
+	<script>
+		// Defold 1.14.1 probes IndexedDB outside a try block during loader setup.
+		// In a restricted iframe the getter itself can throw before main runs.
+		try {
+			void window.indexedDB;
+		} catch {
+			Object.defineProperty(window, "indexedDB", { configurable: true, value: undefined });
+		}
+	</script>
+	<script id="engine-loader" src="dmloader.js"></script>
+	<script id="engine-setup">
+		const loader = document.getElementById("loader");
+		const bar = document.getElementById("progress");
+		const caption = document.getElementById("status");
+		const ready = new Promise(resolve => { window.mitdReady = resolve; });
+		ready.then(() => loader.remove());
 
-      // Shows a temporary message banner/ribbon for a few seconds, or
-      // a permanent error message on top of the canvas if type=='error'.
-      // If type=='warning', a yellow highlight color is used.
-      // Modify or remove this function to customize the visually presented
-      // way that non-critical warnings and error messages are presented to the
-      // user.
-      function unityShowBanner(msg, type) {
-        var warningBanner = document.querySelector("#unity-warning");
-        function updateBannerVisibility() {
-          warningBanner.style.display = warningBanner.children.length ? 'block' : 'none';
-        }
-        var div = document.createElement('div');
-        div.innerHTML = msg;
-        warningBanner.appendChild(div);
-        if (type == 'error') div.style = 'background: red; padding: 10px;';
-        else {
-          if (type == 'warning') div.style = 'background: yellow; padding: 10px;';
-          setTimeout(function() {
-            warningBanner.removeChild(div);
-            updateBannerVisibility();
-          }, 5000);
-        }
-        updateBannerVisibility();
-      }
+		// Keep every segment, including gestures completed between two frames.
+		const surface = document.getElementById("canvas");
+		// Defold resumes on canvas mouse/touch. Cover keyboard-first input as well.
+		function unlockAudio() {
+			const context = window._dmJSDeviceShared?.audioCtx;
+			if (context && context.state !== "running") context.resume().catch(() => {});
+			window.mitdAudioReady = true;
+		}
+		window.addEventListener("keydown", unlockAudio, true);
+		surface.addEventListener("pointerdown", unlockAudio, true);
+		surface.addEventListener("pointerup", unlockAudio, true);
+		const pointers = [];
+		let activePointer = null;
+		function enqueue(event, phase) {
+			const rect = surface.getBoundingClientRect();
+			pointers.push([event.pointerId, phase, (event.clientX - rect.left) / rect.width,
+				(rect.bottom - event.clientY) / rect.height, event.pointerType]);
+		}
+		function cancelPointer() {
+			if (activePointer === null) return;
+			pointers.push([activePointer, "cancel", 0, 0]);
+			activePointer = null;
+		}
+		surface.addEventListener("pointerdown", event => {
+			if (activePointer !== null || !event.isPrimary || event.button !== 0) return;
+			activePointer = event.pointerId;
+			surface.setPointerCapture(activePointer);
+			enqueue(event, "down");
+		});
+		surface.addEventListener("pointermove", event => {
+			if (event.pointerId === activePointer) enqueue(event, "move");
+		});
+		surface.addEventListener("pointerup", event => {
+			if (event.pointerId !== activePointer) return;
+			enqueue(event, "up");
+			activePointer = null;
+		});
+		for (const type of ["pointercancel", "lostpointercapture"]) {
+			surface.addEventListener(type, event => {
+				if (event.pointerId === activePointer) cancelPointer();
+			});
+		}
+		surface.addEventListener("wheel", event => {
+			event.preventDefault();
+			if (activePointer !== null || !event.deltaY) return;
+			const rect = surface.getBoundingClientRect();
+			const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+			pointers.push([0, "wheel", (event.clientX - rect.left) / rect.width,
+				(rect.bottom - event.clientY) / rect.height, pixels / rect.height]);
+		}, { passive: false });
+		// Deliver shortcuts in order with pointer events, including blur between frames.
+		const shortcuts = { KeyM: "toggle_mute", KeyP: "toggle_pause", Space: "toggle_pause",
+			KeyR: "restart", KeyS: "solution" };
+		window.addEventListener("keydown", event => {
+			const action = shortcuts[event.code];
+			if (!action || event.ctrlKey || event.altKey || event.metaKey || document.hidden || loader.isConnected) return;
+			event.preventDefault();
+			if (!event.repeat) pointers.push([action, "key"]);
+		});
+		function suspendPointers() {
+			pointers.length = 0;
+			activePointer = null;
+			pointers.push([0, "blur", 0, 0]);
+		}
+		window.addEventListener("blur", suspendPointers);
+		document.addEventListener("visibilitychange", () => {
+			if (document.hidden) suspendPointers();
+		});
+		window.takePointers = () => pointers.length ? JSON.stringify(pointers.splice(0)) : "";
 
-      var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/a949c99b3581e99f5e78529efb4034da.loader.js";
-      var config = {
-        arguments: [],
-        dataUrl: buildUrl + "/1415a40cd87e88f6453b6e421d9facca.data.unityweb",
-        frameworkUrl: buildUrl + "/3a7e04e24939467cf94c201cffa21c71.framework.js.unityweb",
-        codeUrl: buildUrl + "/698e05a67ebd91a27878a12bddf11ba9.wasm.unityweb",
-        streamingAssetsUrl: "StreamingAssets",
-        companyName: "Khylyk",
-        productName: "Monsters Hate Light",
-        productVersion: "1.0.8",
-        showBanner: unityShowBanner,
-        // errorHandler: function(err, url, line) {
-        //    alert("error " + err + " occurred at line " + line);
-        //    // Return 'true' if you handled this error and don't want Unity
-        //    // to process it further, 'false' otherwise.
-        //    return true;
-        // },
-      };
+		// Defold removes its default bar before main(). Keep ours until the GUI is ready.
+		ProgressView = {
+			addProgress() {},
+			updateProgress(percent) {
+				bar.value = percent;
+				caption.textContent = "LOADING " + Math.floor(bar.value) + "%";
+			},
+			removeProgress() { caption.textContent = "STARTING"; }
+		};
+		CUSTOM_PARAMETERS.start_error = () => { caption.textContent = "LOAD FAILED · RELOAD TO RETRY"; };
+		CUSTOM_PARAMETERS.unsupported_webgl_callback = () => { caption.textContent = "WEBGL REQUIRED"; };
+	</script>
+	
+	<!-- Only the Poki bundle includes the extension and its deferred SDK tag. -->
+	
+	<script id="github-poki-mock">
+		const allowedHost = window.location.hostname === "alexkhilik.github.io";
+		window.PokiSDK = {
+			async init() {},
+			gameLoadingProgress() {},
+			gameLoadingFinished() {},
+			gameplayStart() {},
+			gameplayStop() {},
+			async commercialBreak() {},
+			async rewardedBreak() { return true; }
+		};
+	</script>
+	
+	<script id="poki-sdk-setup" merge="keep">
+		(() => {
+			
+			if (!allowedHost) return;
+			
+			const script = document.querySelector('script[onload="poki_sdk_loaded()"]');
+			let state = "loading";
+			const timeout = setTimeout(unavailable, 4000);
 
-      // By default, Unity keeps WebGL canvas render target size matched with
-      // the DOM size of the canvas element (scaled by window.devicePixelRatio)
-      // Set this to false if you want to decouple this synchronization from
-      // happening inside the engine, and you would instead like to size up
-      // the canvas DOM size and WebGL render target sizes yourself.
-      // config.matchWebGLToCanvasSize = false;
+			function unavailable() {
+				clearTimeout(timeout);
+				state = "unavailable";
+				console.warn("Poki unavailable, continuing without ads");
+			}
 
-      // If you would like all file writes inside Unity Application.persistentDataPath
-      // directory to automatically persist so that the contents are remembered when
-      // the user revisits the site the next time, uncomment the following line:
-      // config.autoSyncPersistentDataPath = true;
-      // This autosyncing is currently not the default behavior to avoid regressing
-      // existing user projects that might rely on the earlier manual
-      // JS_FileSystem_Sync() behavior, but in future Unity version, this will be
-      // expected to change.
+			// A late init sees only the current field, never a backlog of starts/stops.
+			let playing = false;
+			let reported = false;
+			let sequence = 0;
+			let current;
+			function syncGameplay() {
+				if (state !== "finished" || playing === reported) return;
+				try {
+					if (playing) PokiSDK.gameplayStart();
+					else PokiSDK.gameplayStop();
+					reported = playing;
+				} catch (error) {
+					unavailable();
+				}
+			}
 
-      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
-        // Mobile device style: fill the whole browser client area with the game canvas:
+			// The pinned extension shares one callback and only handles fulfilled promises.
+			// Keep a separate result per break and fail closed on rejection or thrown errors.
+			async function runBreak(session, kind) {
+				try {
+					if (kind === "rewarded") {
+						const watched = await PokiSDK.rewardedBreak({ size: "small" });
+						session.result = watched === true ? "rewarded" : "cancelled";
+					} else {
+						await PokiSDK.commercialBreak();
+						session.result = "finished";
+					}
+				} catch (error) {
+					session.result = "unavailable";
+				}
+			}
 
-        var meta = document.createElement('meta');
-        meta.name = 'viewport';
-        meta.content = 'width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes';
-        document.getElementsByTagName('head')[0].appendChild(meta);
-        document.querySelector("#unity-container").className = "unity-mobile";
-        canvas.className = "unity-mobile";
+			window.mitdPoki = {
+				gameplay(active) {
+					playing = active;
+					syncGameplay();
+				},
+				request(kind) {
+					if (state !== "finished" || current?.result === "pending") return "0";
+					current = { id: ++sequence, result: "pending" };
+					runBreak(current, kind);
+					return String(current.id);
+				},
+				result(id) {
+					return current?.id === id ? current.result : "unavailable";
+				}
+			};
 
-        // To lower canvas resolution on mobile devices to gain some
-        // performance, uncomment the following line:
-        // config.devicePixelRatio = 1;
+			if (script) script.addEventListener("error", unavailable, { once: true });
+			window.poki_sdk_loaded = async () => {
+				if (state !== "loading") return;
+				state = "initializing";
+				try {
+					await PokiSDK.init();
+					if (state !== "initializing") return;
+					clearTimeout(timeout);
+					state = "active";
+					await ready;
+					if (state !== "active") return;
+					state = "finished";
+					PokiSDK.gameLoadingFinished();
+					syncGameplay();
+				} catch (error) {
+					unavailable();
+				}
+			};
+			CUSTOM_PARAMETERS.update_progress = percent => {
+				if (state !== "active") return;
+				try {
+					PokiSDK.gameLoadingProgress({ percentageDone: percent / 100 });
+				} catch (error) {
+					unavailable();
+				}
+			};
+		})();
+	</script>
+	
+	<script id="mitd-storage">
+		window.mitdStorage = (() => {
+			let db, profile, next = 0;
+			const results = new Map();
+			const corrupt = { status: "corrupt" };
 
+			function open(name, create) {
+				return new Promise((resolve, reject) => {
+					const req = indexedDB.open(name);
+					req.onupgradeneeded = () => {
+						if (create) req.result.createObjectStore("profiles");
+						else req.transaction.abort(); // Never create or upgrade Unity's DB.
+					};
+					req.onerror = req.onblocked = () => reject();
+					req.onsuccess = () => {
+						req.result.onversionchange = () => req.result.close();
+						resolve(req.result);
+					};
+				});
+			}
 
-      } else {
-        // Desktop style: Render the game canvas in a window that can be maximized to fullscreen:
-        canvas.style.width = "1280px";
-        canvas.style.height = "720px";
-      }
+			function slot(raw) {
+				return new Promise((resolve, reject) => {
+					const writing = raw !== undefined;
+					const tx = db.transaction("profiles", writing ? "readwrite" : "readonly");
+					const store = tx.objectStore("profiles");
+					const req = writing ? store.put(raw, profile) : store.get(profile);
+					tx.onabort = () => reject();
+					tx.oncomplete = () => resolve(req.result);
+				});
+			}
 
-      document.querySelector("#unity-loading-bar").style.display = "block";
+			// UnityPrf string entry observed in DEV-909. Ignore unrelated PlayerPrefs.
+			function unityValue(contents) {
+				const bytes = new Uint8Array(contents);
+				const key = "savedgame_MHL_SaveData";
+				const decoder = new TextDecoder("utf-8", { fatal: true });
+				if (bytes.length < 16 || decoder.decode(bytes.subarray(0, 8)) !== "UnityPrf") throw corrupt;
+				const index = new TextDecoder("latin1").decode(bytes).indexOf(key);
+				if (index < 0) return;
+				const offset = index + key.length;
+				if (index < 17 || bytes[index - 1] !== key.length || bytes[offset] !== 128 ||
+					offset + 5 > bytes.length) throw corrupt;
+				const size = new DataView(bytes.buffer).getUint32(offset + 1, true);
+				if (!size || offset + 5 + size > bytes.length) throw corrupt;
+				try { return decoder.decode(bytes.subarray(offset + 5, offset + 5 + size)); }
+				catch { throw corrupt; }
+			}
 
-      var script = document.createElement("script");
-      script.src = loaderUrl;
-      script.onload = () => {
-        createUnityInstance(canvas, config, (progress) => {
-          document.querySelector("#unity-progress-bar-full").style.width = 100 * progress + "%";
-              }).then((unityInstance) => {
-                document.querySelector("#unity-loading-bar").style.display = "none";
-                document.querySelector("#unity-fullscreen-button").onclick = () => {
-                  unityInstance.SetFullscreen(1);
-                };
+			async function legacy() {
+				const existing = await indexedDB.databases();
+				if (!existing.some(item => item.name === "/idbfs")) return { status: "empty" };
+				const unity = await open("/idbfs", false);
+				try {
+					return await new Promise((resolve, reject) => {
+						const tx = unity.transaction("FILE_DATA", "readonly");
+						const files = tx.objectStore("FILE_DATA");
+						const request = files.openKeyCursor();
+						let save;
+						request.onsuccess = () => {
+							const cursor = request.result;
+							if (!cursor) return;
+							if (/^\/idbfs\/[^/]+\/PlayerPrefs$/.test(cursor.key)) {
+								const file = files.get(cursor.key);
+								file.onsuccess = () => {
+									try {
+										const value = unityValue(file.result.contents);
+										if (value !== undefined) {
+											if (save !== undefined) throw corrupt; // Ambiguous old paths.
+											save = value;
+										}
+									} catch (e) { reject(e); }
+								};
+							}
+							cursor.continue();
+						};
+						tx.onabort = () => reject();
+						tx.oncomplete = () => resolve(save === undefined ? { status: "empty" } :
+							{ status: "legacy", value: { save } });
+					});
+				} finally { unity.close(); }
+			}
 
-              }).catch((message) => {
-                alert(message);
-              });
-            };
+			function submit(work) {
+				const id = ++next;
+				work().catch(error => error === corrupt ? corrupt : { status: "denied" })
+					.then(result => results.set(id, JSON.stringify(result)));
+				return String(id);
+			}
 
-      document.body.appendChild(script);
-
-    </script>
-  </body>
+			return {
+				read(key) {
+					return submit(async () => {
+						profile = key;
+						if (!db) db = await open("MITD.Defold", true);
+						const raw = await slot();
+						if (raw === undefined) return legacy();
+						return typeof raw === "string" ? { status: "slot", value: raw } : corrupt;
+					});
+				},
+				write(raw) {
+					// Start immediately. IndexedDB orders writes to this store even if frames stop.
+					return submit(async () => {
+						await slot(raw);
+						return { status: "ok" };
+					});
+				},
+				take(id) {
+					const result = results.get(id);
+					results.delete(id);
+					return result || "";
+				}
+			};
+		})();
+	</script>
+	<script id="engine-start">
+		(() => {
+			
+			if (!allowedHost) {
+				bar.remove();
+				caption.textContent = "AVAILABLE ONLY ON alexkhilik.github.io";
+				return;
+			}
+			window.poki_sdk_loaded();
+			
+			EngineLoader.load("canvas", "MITD");
+		})();
+	</script>
+</body>
 </html>
